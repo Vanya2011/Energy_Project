@@ -1,9 +1,8 @@
-﻿using Energy_Project.Services.Interfaces;
-using Moq;
-using Energy_Project.Models;
+﻿using Energy_Project.Models;
 using Energy_Project.Services;
 using Energy_Project.Services.Interfaces;
 using Moq;
+
 namespace SmartHomeTests
 {
     /// <summary>
@@ -262,20 +261,113 @@ namespace SmartHomeTests
         }
 
         /// <summary>
-        /// Direct test ensuring the plan repository returns a valid non-null instance.
+        /// Verifies that CalculateCurrentUsageKwh sums the power of all active devices
+        /// and ignores inactive ones: (1200 + 300) W = 1.5 kWh.
         /// </summary>
         [Fact]
-        public void Repository_GetCurrentPlan_ReturnsNotNullInstance()
+        public void CalculateCurrentUsageKwh_SeveralActiveDevices_SumsOnlyActiveDevices()
         {
             // Arrange
-            var existingPlan = new EnergyPlan { DailyLimitKwh = 10.0, LastReset = DateTime.UtcNow };
-            _planRepo.Setup(r => r.GetCurrentPlan()).Returns(existingPlan);
+            var service = CreateService();
+            var fakeList = new List<Device>
+            {
+                new() { Id = 1, Name = "Kettle", PowerUsageWatts = 1200, IsOn = true },
+                new() { Id = 2, Name = "Monitor", PowerUsageWatts = 300, IsOn = true },
+                new() { Id = 3, Name = "Heater", PowerUsageWatts = 2000, IsOn = false }
+            };
+            _deviceRepo.Setup(r => r.GetAll()).Returns(fakeList);
 
             // Act
-            var actual = _planRepo.Object.GetCurrentPlan();
+            var actual = service.CalculateCurrentUsageKwh();
 
             // Assert
-            Assert.NotNull(actual);
+            Assert.Equal(1.5, actual, precision: 6);
+        }
+
+        /// <summary>
+        /// Boundary test: when consumption is exactly equal to the daily limit,
+        /// it is not an overload (the service uses a strict "greater than"), so no alert is sent.
+        /// </summary>
+        /// <param name="watts">Power of the single active device in watts</param>
+        /// <param name="limitKwh">Daily limit equal to the consumption in kWh</param>
+        [Theory]
+        [InlineData(2000.0, 2.0)]
+        [InlineData(1500.0, 1.5)]
+        [InlineData(500.0, 0.5)]
+        public void CheckForOverload_UsageEqualsLimit_NeverCallsSendAlert(double watts, double limitKwh)
+        {
+            // Arrange
+            var service = CreateService();
+            _deviceRepo.Setup(r => r.GetAll()).Returns(new List<Device>
+            {
+                new() { Id = 1, Name = "Boiler", PowerUsageWatts = watts, IsOn = true }
+            });
+            _planRepo.Setup(r => r.GetCurrentPlan()).Returns(new EnergyPlan { DailyLimitKwh = limitKwh });
+
+            // Act
+            service.CheckForOverload();
+
+            // Assert
+            _notify.Verify(n => n.SendAlert(It.IsAny<string>()), Times.Never);
+        }
+
+        /// <summary>
+        /// Boundary test: consumption only 1 W above the limit (2.001 kWh &gt; 2.0 kWh)
+        /// is already an overload and triggers exactly one alert.
+        /// </summary>
+        [Fact]
+        public void CheckForOverload_UsageJustAboveLimit_CallsSendAlertOnce()
+        {
+            // Arrange
+            var service = CreateService();
+            _deviceRepo.Setup(r => r.GetAll()).Returns(new List<Device>
+            {
+                new() { Id = 1, Name = "Boiler", PowerUsageWatts = 2001.0, IsOn = true }
+            });
+            _planRepo.Setup(r => r.GetCurrentPlan()).Returns(new EnergyPlan { DailyLimitKwh = 2.0 });
+
+            // Act
+            service.CheckForOverload();
+
+            // Assert
+            _notify.Verify(n => n.SendAlert(It.IsAny<string>()), Times.Once);
+        }
+
+        /// <summary>
+        /// Null-plan case: if the repository returns no current plan, CheckForOverload
+        /// cannot compare usage with a limit. The service has no null guard, so it fails
+        /// with NullReferenceException, and no alert must be sent.
+        /// </summary>
+        [Fact]
+        public void CheckForOverload_PlanIsNull_ThrowsNullReferenceExceptionAndSendsNoAlert()
+        {
+            // Arrange
+            var service = CreateService();
+            _deviceRepo.Setup(r => r.GetAll()).Returns(new List<Device>
+            {
+                new() { Id = 1, Name = "Oven", PowerUsageWatts = 5000, IsOn = true }
+            });
+            _planRepo.Setup(r => r.GetCurrentPlan()).Returns((EnergyPlan)null!);
+
+            // Act & Assert
+            Assert.Throws<NullReferenceException>(() => service.CheckForOverload());
+            _notify.Verify(n => n.SendAlert(It.IsAny<string>()), Times.Never);
+        }
+
+        /// <summary>
+        /// Null-plan case: UpdateEnergyLimit with no current plan fails with
+        /// NullReferenceException and never calls repository.UpdatePlan().
+        /// </summary>
+        [Fact]
+        public void UpdateEnergyLimit_PlanIsNull_ThrowsAndNeverCallsUpdatePlan()
+        {
+            // Arrange
+            var service = CreateService();
+            _planRepo.Setup(r => r.GetCurrentPlan()).Returns((EnergyPlan)null!);
+
+            // Act & Assert
+            Assert.Throws<NullReferenceException>(() => service.UpdateEnergyLimit(10.0));
+            _planRepo.Verify(r => r.UpdatePlan(It.IsAny<EnergyPlan>()), Times.Never);
         }
     }
 }

@@ -1,6 +1,4 @@
-﻿using Energy_Project.Services.Interfaces;
-using Moq;
-using Energy_Project.Models;
+﻿using Energy_Project.Models;
 using Energy_Project.Services;
 using Energy_Project.Services.Interfaces;
 using Moq;
@@ -218,20 +216,26 @@ namespace SmartHomeTests
         }
 
         /// <summary>
-        /// Direct test ensuring the repository mock returns null when requesting an unregistered device ID.
+        /// Verifies that GetActiveDevices returns exactly the switched-on devices
+        /// from a mixed collection and filters out every switched-off device.
         /// </summary>
         [Fact]
-        public void Repository_GetById_DeviceDoesNotExist_ReturnsNull()
+        public void GetActiveDevices_MixedDevices_ReturnsOnlyActiveDevices()
         {
             // Arrange
-            const int UNKNOWN_ID = 67;
-            _deviceRepo.Setup(r => r.GetById(UNKNOWN_ID)).Returns((Device?)null);
+            var service = CreateService();
+            var fridge = new Device { Id = 1, Name = "Refrigerator", IsOn = true };
+            var lamp = new Device { Id = 2, Name = "Lamp", IsOn = false };
+            var router = new Device { Id = 3, Name = "Router", IsOn = true };
+            _deviceRepo.Setup(r => r.GetAll()).Returns(new List<Device> { fridge, lamp, router });
 
             // Act
-            var result = _deviceRepo.Object.GetById(UNKNOWN_ID);
+            var result = service.GetActiveDevices().ToList();
 
             // Assert
-            Assert.Null(result);
+            Assert.Equal(2, result.Count);
+            Assert.All(result, d => Assert.True(d.IsOn));
+            Assert.DoesNotContain(lamp, result);
         }
     }
 }
